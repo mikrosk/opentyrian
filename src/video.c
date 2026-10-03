@@ -37,6 +37,11 @@ SDL_Surface *game_screen;
 
 static ScalerFunction scaler_function;
 
+#if defined(TARGET_ATARI)
+// presents the 8 bpp game surfaces with an SDL blit
+static SDL_Surface *blit_surface;
+#endif
+
 void init_video(void)
 {
 	if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0)
@@ -59,6 +64,10 @@ void init_video(void)
 	assert(!SDL_MUSTLOCK(VGAScreen2));
 	assert(!SDL_MUSTLOCK(game_screen));
 
+#if defined(TARGET_ATARI)
+	blit_surface = SDL_CreateRGBSurfaceFrom(VGAScreen->pixels, vga_width, vga_height, 8, VGAScreen->pitch, 0, 0, 0, 0);
+#endif
+
 	JE_clr256(VGAScreen);
 
 	if (!init_scaler(scaler, fullscreen_enabled) &&  // try desired scaler and desired fullscreen state
@@ -75,6 +84,9 @@ void deinit_video(void)
 	SDL_FreeSurface(VGAScreenSeg);
 	SDL_FreeSurface(VGAScreen2);
 	SDL_FreeSurface(game_screen);
+#if defined(TARGET_ATARI)
+	SDL_FreeSurface(blit_surface);
+#endif
 
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -90,6 +102,13 @@ void toggle_fullscreen(void)
 	}
 }
 
+#if defined(TARGET_ATARI)
+// drivers that cannot provide three buffers return two or one
+#define BUFFERING_FLAGS SDL_TRIPLEBUF
+#else
+#define BUFFERING_FLAGS SDL_DOUBLEBUF
+#endif
+
 int can_init_scaler(unsigned int new_scaler, bool fullscreen)
 {
 	if (new_scaler >= scalers_count)
@@ -97,12 +116,17 @@ int can_init_scaler(unsigned int new_scaler, bool fullscreen)
 
 	int w = scalers[new_scaler].width;
 	int h = scalers[new_scaler].height;
-	int flags = SDL_SWSURFACE | SDL_HWPALETTE | (fullscreen ? SDL_FULLSCREEN : 0);
+	int flags = SDL_HWSURFACE | BUFFERING_FLAGS | (fullscreen ? SDL_FULLSCREEN : 0);
 
 	// test each bitdepth
+#if defined(TARGET_ATARI)
+	// prefer the lowest depth: an 8 bpp mode writes the least to video memory
+	for (uint bpp = 8; bpp <= 32; bpp += 8)
+#else
 	for (uint bpp = 32; bpp > 0; bpp -= 8)
+#endif
 	{
-		uint temp_bpp = SDL_VideoModeOK(w, h, bpp, flags);
+		uint temp_bpp = SDL_VideoModeOK(w, h, bpp, flags | (bpp == 8 ? SDL_HWPALETTE : 0));
 
 		if ((temp_bpp == 32 && scalers[new_scaler].scaler32) ||
 		    (temp_bpp == 16 && scalers[new_scaler].scaler16) ||
@@ -126,7 +150,11 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 	int w = scalers[new_scaler].width;
 	int h = scalers[new_scaler].height;
 	int bpp = can_init_scaler(new_scaler, fullscreen);
-	int flags = SDL_SWSURFACE | SDL_HWPALETTE | (fullscreen ? SDL_FULLSCREEN : 0);
+	// a hardware palette is only meaningful for an 8 bpp surface; asking for one
+	// at a higher depth makes SDL interpose a shadow surface that costs a full
+	// frame copy per flip and buys nothing, since the scalers convert palette
+	// indices to true colour themselves
+	int flags = SDL_HWSURFACE | BUFFERING_FLAGS | (bpp == 8 ? SDL_HWPALETTE : 0) | (fullscreen ? SDL_FULLSCREEN : 0);
 
 	if (bpp == 0)
 		return false;
@@ -142,6 +170,7 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 	w = surface->w;
 	h = surface->h;
 	bpp = surface->format->BitsPerPixel;
+	fullscreen = (surface->flags & SDL_FULLSCREEN) != 0;
 
 	logInfo("Initialized %s video mode %dx%dx%d.", fullscreen ? "fullscreen" : "windowed", w, h, bpp);
 
@@ -150,6 +179,8 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 
 	last_output_rect.w = w;
 	last_output_rect.h = h;
+
+	mark_palette_changed();
 
 	switch (bpp)
 	{
@@ -172,9 +203,6 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 		assert(false);
 		return false;
 	}
-
-	if (bpp == 8)
-		SDL_SetColors(surface, palette, 0, 256);
 
 	JE_showVGA();
 
@@ -218,15 +246,44 @@ void scale_and_render_screen(SDL_Surface *src_surface)
 
 	SDL_Surface *dst_surface = SDL_GetVideoSurface();
 
+#if defined(TARGET_ATARI)
+	// the only 8 bpp scaler is a plain copy; SDL's blit copies the colour
+	// indices unchanged only while both surfaces have the same palette
+	if (dst_surface->format->BitsPerPixel == 8 && blit_surface != NULL)
+	{
+		const SDL_Palette *const screen_palette = dst_surface->format->palette;
+
+		if (memcmp(blit_surface->format->palette->colors, screen_palette->colors, screen_palette->ncolors * sizeof(SDL_Color)) != 0)
+			SDL_SetColors(blit_surface, screen_palette->colors, 0, screen_palette->ncolors);
+
+		blit_surface->pixels = src_surface->pixels;
+		SDL_BlitSurface(blit_surface, NULL, dst_surface, NULL);
+		return;
+	}
+#endif
+
 	// Do software scaling
 	assert(scaler_function != NULL);
+	
+	// the video mode is requested with SDL_HWSURFACE, and SDL allows writing
+	// to the pixels of a hardware surface only while it is locked
+	const bool must_lock = SDL_MUSTLOCK(dst_surface);
+	
+	if (must_lock && SDL_LockSurface(dst_surface) == -1)
+		return;
+	
 	scaler_function(src_surface, dst_surface);
+
+	if (must_lock)
+		SDL_UnlockSurface(dst_surface);
 }
 
 /** Flips what scale_and_render_screen() copied to the video surface. */
 void present_screen(void)
 {
 	SDL_Flip(SDL_GetVideoSurface());
+	
+	apply_palette();
 }
 
 /** Maps a specified point in game screen coordinates to window coordinates. */
