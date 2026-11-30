@@ -37,8 +37,6 @@ SDL_Surface *game_screen;
 
 static ScalerFunction scaler_function;
 
-static void scale_and_flip(SDL_Surface *);
-
 void init_video(void)
 {
 	if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0)
@@ -209,10 +207,12 @@ void JE_clr256(SDL_Surface *screen)
 
 void JE_showVGA(void)
 {
-	scale_and_flip(VGAScreen);
+	scale_and_render_screen(VGAScreen);
+	present_screen();
 }
 
-static void scale_and_flip(SDL_Surface *src_surface)
+/** Scales a surface and copies it to the video surface without flipping it. */
+void scale_and_render_screen(SDL_Surface *src_surface)
 {
 	assert(src_surface->format->BitsPerPixel == 8);
 
@@ -221,8 +221,12 @@ static void scale_and_flip(SDL_Surface *src_surface)
 	// Do software scaling
 	assert(scaler_function != NULL);
 	scaler_function(src_surface, dst_surface);
+}
 
-	SDL_Flip(dst_surface);
+/** Flips what scale_and_render_screen() copied to the video surface. */
+void present_screen(void)
+{
+	SDL_Flip(SDL_GetVideoSurface());
 }
 
 /** Maps a specified point in game screen coordinates to window coordinates. */

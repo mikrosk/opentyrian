@@ -35,6 +35,15 @@ extern JE_byte map1YDelay, map1YDelayMax, map2YDelay, map2YDelayMax;
 extern JE_boolean anySmoothies;  // if yes, I want one :D
 extern JE_byte smoothie_data[9];
 
+typedef struct
+{
+	Uint8 color;
+	JE_word position; // relies on overflow wrap-around
+	int speed;
+} StarfieldStar;
+
+#define MAX_STARS 100
+extern StarfieldStar starfield_stars[MAX_STARS];
 extern int starfield_speed;
 
 void JE_darkenBackground(JE_word neat);
@@ -55,7 +64,9 @@ void water_filter(SDL_Surface *dst, SDL_Surface *src);
 void iced_blur_filter(SDL_Surface *dst, SDL_Surface *src);
 void blur_filter(SDL_Surface *dst, SDL_Surface *src);
 /*smoothies #5 is used for 3*/
-/*smoothies #9 is a vertical flip*/
+void showHeadlight(SDL_Surface *dst, SDL_Surface *src, Sint16 playerX, Sint16 playerY);
+void showFlipped(SDL_Surface *dst, SDL_Surface *src);
+void showNormal(SDL_Surface *dst, SDL_Surface *src);
 
 void initialize_starfield(void);
 void update_and_draw_starfield(SDL_Surface* surface, int move_speed);

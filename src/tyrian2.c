@@ -74,91 +74,6 @@ char tempStr[31];
 JE_byte itemAvail[9][10]; /* [1..9, 1..10] */
 JE_byte itemAvailMax[9]; /* [1..9] */
 
-void JE_starShowVGA(void)
-{
-	JE_byte *src;
-	Uint8 *s = NULL; /* screen pointer, 8-bit specific */
-
-	int x, y, lightx, lighty, lightdist;
-
-	if (!playerEndLevel && !skipStarShowVGA)
-	{
-
-		s = VGAScreenSeg->pixels;
-
-		src = game_screen->pixels;
-		src += 24;
-
-		if (smoothScroll != 0 /*&& thisPlayerNum != 2*/)
-		{
-			delayUntilElapsed();
-
-			setFrameCount(frameCountMax);
-		}
-
-		if (starShowVGASpecialCode == 1)
-		{
-			src += game_screen->pitch * 183;
-			for (y = 0; y < 184; y++)
-			{
-				memmove(s, src, 264);
-				s += VGAScreenSeg->pitch;
-				src -= game_screen->pitch;
-			}
-		}
-		else if (starShowVGASpecialCode == 2 && processorType >= 2)
-		{
-			lighty = 172 - player[0].y;
-			lightx = 281 - player[0].x;
-
-			for (y = 184; y; y--)
-			{
-				if (lighty > y)
-				{
-					for (x = 320 - 56; x; x--)
-					{
-						*s = (*src & 0xf0) | ((*src >> 2) & 0x03);
-						s++;
-						src++;
-					}
-				}
-				else
-				{
-					for (x = 320 - 56; x; x--)
-					{
-						lightdist = abs(lightx - x) + lighty;
-						if (lightdist < y)
-							*s = *src;
-						else if (lightdist - y <= 5)
-							*s = (*src & 0xf0) | (((*src & 0x0f) + (3 * (5 - (lightdist - y)))) / 4);
-						else
-							*s = (*src & 0xf0) | ((*src & 0x0f) >> 2);
-						s++;
-						src++;
-					}
-				}
-				s += 56 + VGAScreenSeg->pitch - 320;
-				src += 56 + VGAScreenSeg->pitch - 320;
-			}
-		}
-		else
-		{
-			for (y = 0; y < 184; y++)
-			{
-				memmove(s, src, 264);
-				s += VGAScreenSeg->pitch;
-				src += game_screen->pitch;
-			}
-		}
-		JE_showVGA();
-	}
-
-	handleSdlEvents();
-
-	quitRequested = false;
-	skipStarShowVGA = false;
-}
-
 inline static void blit_enemy(SDL_Surface *surface, unsigned int i, signed int x_offset, signed int y_offset, signed int sprite_offset)
 {
 	if (enemy[i].sprite2s == NULL)
@@ -2052,12 +1967,6 @@ draw_player_shot_loop_end:
 			flashChange = -flashChange;
 	}
 
-	/*Pentium Speed Mode?*/
-	if (pentiumMode)
-	{
-		frameCountMax = (frameCountMax == 2) ? 3 : 2;
-	}
-
 	/*--------  Level Timer    ---------*/
 	if (levelTimer && levelTimerCountdown > 0)
 	{
@@ -2115,7 +2024,6 @@ draw_player_shot_loop_end:
 				if (!playDemo)
 				{
 					push_joysticks_as_keyboard();
-					handleSdlEvents();
 
 					if (hasInput(INPUT_NO_MOTION))
 						reallyEndLevel = true;
@@ -2130,7 +2038,6 @@ draw_player_shot_loop_end:
 	if (playDemo) // input stops demo
 	{
 		push_joysticks_as_keyboard();
-		handleSdlEvents();
 
 		if (hasInput(INPUT_NO_MOTION))
 		{
@@ -2141,8 +2048,6 @@ draw_player_shot_loop_end:
 	}
 	else // input handling for pausing, menu, cheats
 	{
-		handleSdlEvents();
-
 		// Ensure gameplay input does not affect pause or menu.
 		mouseClearInput();
 
@@ -2274,7 +2179,37 @@ draw_player_shot_loop_end:
 
 	VGAScreen = VGAScreenSeg; /* side-effect of game_screen */
 
-	JE_starShowVGA();
+	if (!playerEndLevel && !skipStarShowVGA)
+	{
+		if (starShowVGASpecialCode == 1)
+		{
+			showFlipped(VGAScreenSeg, game_screen);
+		}
+		else if (starShowVGASpecialCode == 2 && processorType >= 2)
+		{
+			showHeadlight(VGAScreenSeg, game_screen, player[0].x, player[0].y);
+		}
+		else
+		{
+			showNormal(VGAScreenSeg, game_screen);
+		}
+
+		// Scale the screen before the delay so that it can be presented
+		// immediately after it.
+		scale_and_render_screen(VGAScreen);
+
+		if (smoothScroll != 0 /*&& thisPlayerNum != 2*/)
+		{
+			delayUntilElapsed();
+
+			setFrameCount(frameCountMax);
+		}
+
+		present_screen();
+	}
+
+	quitRequested = false;
+	skipStarShowVGA = false;
 
 	/*Start backgrounds if no enemies on screen
 	  End level if number of enemies left to kill equals 0.*/
@@ -2325,6 +2260,8 @@ draw_player_shot_loop_end:
 
 	/*Other Network Functions*/
 	JE_handleChat();
+
+	handleSdlEvents();
 
 	if (reallyEndLevel)
 	{
