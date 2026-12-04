@@ -251,7 +251,19 @@ void apply_palette(void)
 	SDL_Surface *const surface = SDL_GetVideoSurface();
 	
 	if (palette_changed && surface->format->BitsPerPixel == 8)
+	{
 		SDL_SetColors(surface, palette, 0, 256);
+#if defined(TARGET_ATARI)
+		// SDL's blits between 8 bpp surfaces keep the colour indices only while
+		// the palettes are equal; the game's surfaces are blitted to each other
+		// and to the video surface, and one of them may be the video surface
+		SDL_Surface *const surfaces[] = { VGAScreenSeg, VGAScreen2, game_screen };
+		
+		for (size_t i = 0; i < COUNTOF(surfaces); ++i)
+			if (surfaces[i] != surface)
+				SDL_SetColors(surfaces[i], palette, 0, 256);
+#endif
+	}
 	
 	palette_changed = false;
 }

@@ -38,8 +38,15 @@ SDL_Surface *game_screen;
 static ScalerFunction scaler_function;
 
 #if defined(TARGET_ATARI)
-// presents the 8 bpp game surfaces with an SDL blit
-static SDL_Surface *blit_surface;
+// true while VGAScreenSeg is the video surface itself (a software screen, such
+// as the chunky buffer of a bitplane mode, that keeps its contents across flips);
+// otherwise VGAScreenSeg is a surface of its own, blitted to the video surface;
+// all of the game's surfaces and an 8 bpp video surface share one palette, so
+// that SDL's blits between them keep the colour indices
+static bool screen_is_render_target;
+
+static void use_own_render_target(void);
+static void use_video_surface_as_render_target(SDL_Surface *screen);
 #endif
 
 void init_video(void)
@@ -64,10 +71,6 @@ void init_video(void)
 	assert(!SDL_MUSTLOCK(VGAScreen2));
 	assert(!SDL_MUSTLOCK(game_screen));
 
-#if defined(TARGET_ATARI)
-	blit_surface = SDL_CreateRGBSurfaceFrom(VGAScreen->pixels, vga_width, vga_height, 8, VGAScreen->pitch, 0, 0, 0, 0);
-#endif
-
 	JE_clr256(VGAScreen);
 
 	if (!init_scaler(scaler, fullscreen_enabled) &&  // try desired scaler and desired fullscreen state
@@ -81,12 +84,13 @@ void init_video(void)
 
 void deinit_video(void)
 {
-	SDL_FreeSurface(VGAScreenSeg);
+#if defined(TARGET_ATARI)
+	// the video surface belongs to SDL
+	if (!screen_is_render_target)
+#endif
+		SDL_FreeSurface(VGAScreenSeg);
 	SDL_FreeSurface(VGAScreen2);
 	SDL_FreeSurface(game_screen);
-#if defined(TARGET_ATARI)
-	SDL_FreeSurface(blit_surface);
-#endif
 
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -159,6 +163,11 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 	if (bpp == 0)
 		return false;
 
+#if defined(TARGET_ATARI)
+	// setting the mode invalidates the old video surface
+	use_own_render_target();
+#endif
+
 	SDL_Surface *const surface = SDL_SetVideoMode(w, h, bpp, flags);
 
 	if (surface == NULL)
@@ -173,6 +182,15 @@ bool init_scaler(unsigned int new_scaler, bool fullscreen)
 	fullscreen = (surface->flags & SDL_FULLSCREEN) != 0;
 
 	logInfo("Initialized %s video mode %dx%dx%d.", fullscreen ? "fullscreen" : "windowed", w, h, bpp);
+
+#if defined(TARGET_ATARI)
+	if (bpp == 8)
+	{
+		// SDL has set a default palette; apply_palette() changes all palettes together
+		SDL_SetColors(surface, VGAScreen2->format->palette->colors, 0, 256);
+		use_video_surface_as_render_target(surface);
+	}
+#endif
 
 	scaler = new_scaler;
 	fullscreen_enabled = fullscreen;
@@ -247,17 +265,12 @@ void scale_and_render_screen(SDL_Surface *src_surface)
 	SDL_Surface *dst_surface = SDL_GetVideoSurface();
 
 #if defined(TARGET_ATARI)
-	// the only 8 bpp scaler is a plain copy; SDL's blit copies the colour
-	// indices unchanged only while both surfaces have the same palette
-	if (dst_surface->format->BitsPerPixel == 8 && blit_surface != NULL)
+	// the only 8 bpp scaler is a plain copy, as is SDL's blit between equal palettes
+	if (dst_surface->format->BitsPerPixel == 8)
 	{
-		const SDL_Palette *const screen_palette = dst_surface->format->palette;
-
-		if (memcmp(blit_surface->format->palette->colors, screen_palette->colors, screen_palette->ncolors * sizeof(SDL_Color)) != 0)
-			SDL_SetColors(blit_surface, screen_palette->colors, 0, screen_palette->ncolors);
-
-		blit_surface->pixels = src_surface->pixels;
-		SDL_BlitSurface(blit_surface, NULL, dst_surface, NULL);
+		// the surface that the game renders to may be the video surface itself
+		if (src_surface != dst_surface)
+			SDL_BlitSurface(src_surface, NULL, dst_surface, NULL);
 		return;
 	}
 #endif
@@ -306,3 +319,58 @@ void scaleWindowDistanceToScreen(Sint32 *const inout_x, Sint32 *const inout_y)
 	*inout_x = (2 * *inout_x + 1) * VGAScreen->w / (2 * last_output_rect.w);
 	*inout_y = (2 * *inout_y + 1) * VGAScreen->h / (2 * last_output_rect.h);
 }
+
+#if defined(TARGET_ATARI)
+
+/** Replaces the video surface as the surface that the game renders to by a surface of its own. */
+static void use_own_render_target(void)
+{
+	if (!screen_is_render_target)
+		return;
+
+	SDL_Surface *const screen = VGAScreenSeg;
+	SDL_Surface *const own = SDL_CreateRGBSurface(SDL_SWSURFACE, vga_width, vga_height, 8, 0, 0, 0, 0);
+
+	if (own == NULL)
+	{
+		logFatal("Failed to create the game surface: %s", SDL_GetError());
+		exit(EXIT_FAILURE);
+	}
+
+	SDL_SetColors(own, VGAScreen2->format->palette->colors, 0, 256);
+	SDL_BlitSurface(screen, NULL, own, NULL);
+
+	if (VGAScreen == VGAScreenSeg)
+		VGAScreen = own;
+	VGAScreenSeg = own;
+
+	screen_is_render_target = false;
+}
+
+/**
+ * Makes the game render directly to a software 8 bpp video surface, which saves a copy of
+ * every frame; otherwise it keeps rendering to its own surface, which is then blitted to the
+ * video surface.
+ */
+static void use_video_surface_as_render_target(SDL_Surface *screen)
+{
+	assert(!screen_is_render_target);
+
+	// the game code writes to its surfaces without locking them and assumes their pitch
+	if ((screen->flags & SDL_HWSURFACE) || screen->format->BitsPerPixel != 8 ||
+	    screen->w != vga_width || screen->h != vga_height || screen->pitch != VGAScreen2->pitch)
+		return;
+
+	SDL_Surface *const own = VGAScreenSeg;
+
+	SDL_BlitSurface(own, NULL, screen, NULL);
+
+	if (VGAScreen == own)
+		VGAScreen = screen;
+	VGAScreenSeg = screen;
+	SDL_FreeSurface(own);
+
+	screen_is_render_target = true;
+}
+
+#endif
