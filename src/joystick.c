@@ -22,6 +22,7 @@
 #include "config_file.h"
 #include "keyboard.h"
 #include "logging.h"
+#include "mouse.h"
 #include "network.h"
 #include "nortsong.h"
 #include "opentyr.h"
@@ -229,6 +230,17 @@ void push_key(SDLKey key)
 	SDL_PushEvent(&e);
 }
 
+#if defined(TARGET_ATARI)
+// The fire button of joystick 1 is wired to the right mouse button, so a press
+// of either one is reported as both. It belongs to the device used last.
+static bool isRightMouseButton(int j)
+{
+	return !mouseInactive &&
+	       strcmp(SDL_JoystickName(j), "Joystick port 1") == 0 &&
+	       SDL_JoystickGetButton(joystick[j].handle, 0);
+}
+#endif
+
 // helps us be lazy by pretending joysticks are a keyboard (useful for menus)
 void push_joysticks_as_keyboard(void)
 {
@@ -242,9 +254,15 @@ void push_joysticks_as_keyboard(void)
 		if (!joystick[j].input_pressed)
 			continue;
 		
-		if (joystick[j].confirm)
+#if defined(TARGET_ATARI)
+		const bool button = !isRightMouseButton(j);
+#else
+		const bool button = true;
+#endif
+
+		if (button && joystick[j].confirm)
 			push_key(confirm);
-		if (joystick[j].cancel)
+		if (button && joystick[j].cancel)
 			push_key(cancel);
 		
 		for (uint d = 0; d < COUNTOF(joystick[j].direction_pressed); d++)

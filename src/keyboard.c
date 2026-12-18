@@ -320,6 +320,17 @@ void handleSdlEvents(void)
 				break;
 
 			case SDL_MOUSEBUTTONDOWN:;
+#if defined(TARGET_ATARI)
+				// The mouse isn't in use, so this is the fire button of joystick 1, which
+				// push_joysticks_as_keyboard() handles in menus. In the game, it fires the
+				// sidekicks as the right mouse button does.
+				if (ev.button.button == SDL_BUTTON_RIGHT && mouseInactive)
+				{
+					mouseButtonsDown |= SDL_BUTTON(ev.button.button);
+					break;
+				}
+#endif
+
 				mouseX = ev.button.x;
 				mouseY = ev.button.y;
 				mapWindowPointToScreen(&mouseX, &mouseY);
